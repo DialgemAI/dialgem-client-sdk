@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The agent's voice holds up on slow or unsteady connections.** Playback now keeps a small adaptive jitter buffer. Speech starts about 120 ms behind the first audio instead of 20 ms, which gives later audio that long to arrive late without a hole in the voice. If the audio does run dry in the middle of speech, the cushion widens (up to 600 ms) and then shrinks again after a few seconds of smooth playback. No API change.
+
 ## 1.0.1
 
 Better sound in both directions. No API change.

@@ -16,15 +16,15 @@ const riff = (bytes: number) => {
 }
 
 describe("PcmPlayer", () => {
-  it("starts the first frame a hair after now, and the next one exactly where the last ended", () => {
+  it("starts the first frame a short cushion after now, and the next one exactly where the last ended", () => {
     const { ctx, player } = make()
     ctx.currentTime = 1
     player.feed(ms(100))
     player.feed(ms(50))
     const [a, b] = ctx.sources
-    expect(a!.started).toBeCloseTo(1.02, 5)
-    expect(b!.started).toBeCloseTo(1.12, 5)       // joined with no gap
-    expect(player.remainingMs()).toBeCloseTo(170, 3)
+    expect(a!.started).toBeCloseTo(1.12, 5)
+    expect(b!.started).toBeCloseTo(1.22, 5)       // joined with no gap
+    expect(player.remainingMs()).toBeCloseTo(270, 3)
     expect(player.active()).toBe(true)
   })
 
@@ -33,7 +33,7 @@ describe("PcmPlayer", () => {
     player.feed(ms(10))
     ctx.currentTime = 5                              // playback ran dry long ago
     player.feed(ms(10))
-    expect(ctx.sources[1]!.started).toBeCloseTo(5.02, 5)
+    expect(ctx.sources[1]!.started).toBeCloseTo(5.12, 5)
   })
 
   it("strips the RIFF header of each sentence and drops a header-only frame", () => {
@@ -42,7 +42,7 @@ describe("PcmPlayer", () => {
     expect(ctx.sources).toHaveLength(0)
     player.feed(riff(44 + 3200))
     expect(ctx.sources).toHaveLength(1)
-    expect(player.remainingMs()).toBeCloseTo(100 + 20 - 0 - 20, 0)   // 3200 bytes = 100 ms
+    expect(player.remainingMs()).toBeCloseTo(100 + 120, 0)   // 3200 bytes = 100 ms, plus the cushion
   })
 
   it("keeps the odd byte of a frame that did not end on a sample boundary and joins it to the next", () => {
@@ -63,7 +63,7 @@ describe("PcmPlayer", () => {
     expect(player.active()).toBe(false)
     expect(player.remainingMs()).toBe(0)
     player.feed(ms(10))
-    expect(ctx.sources[2]!.started).toBeCloseTo(2.02, 5)
+    expect(ctx.sources[2]!.started).toBeCloseTo(2.12, 5)
   })
 
   it("forgets a half sample when interrupted, so it cannot be glued onto the next sentence", () => {
@@ -92,5 +92,58 @@ describe("PcmPlayer", () => {
     const { ctx, player } = make()
     player.feed(ms(20))
     expect((ctx.sources[0]!.buffer as unknown as { rate: number }).rate).toBe(16_000)
+  })
+})
+
+describe("PcmPlayer jitter buffer", () => {
+  it("widens the cushion when the queue runs dry in the middle of speech, so the next frames ride out the delay", () => {
+    const { ctx, player } = make()
+    ctx.currentTime = 1
+    player.feed(ms(100))                              // plays 1.12 to 1.22
+    expect(player.leadMs()).toBe(120)
+    ctx.currentTime = 1.4                             // the next frame is 180 ms late: a hole in the voice
+    player.feed(ms(100))
+    expect(player.leadMs()).toBe(180)
+    expect(ctx.sources[1]!.started).toBeCloseTo(1.58, 5)
+  })
+
+  it("does not read a long pause between turns as a bad network", () => {
+    const { ctx, player } = make()
+    ctx.currentTime = 1
+    player.feed(ms(100))
+    ctx.currentTime = 6                               // the caller took their turn
+    player.feed(ms(100))
+    expect(player.leadMs()).toBe(120)
+  })
+
+  it("keeps widening on repeated stalls, up to a ceiling", () => {
+    const { ctx, player } = make()
+    ctx.currentTime = 1
+    for (let i = 0; i < 30; i++) {
+      player.feed(ms(20))
+      ctx.currentTime += 0.5                          // every frame arrives half a second after the last ran out
+    }
+    expect(player.leadMs()).toBe(600)
+  })
+
+  it("gives the cushion back after smooth playback, so a good connection keeps its low latency", () => {
+    const { ctx, player } = make()
+    ctx.currentTime = 1
+    player.feed(ms(100))
+    ctx.currentTime = 1.4
+    player.feed(ms(100))
+    expect(player.leadMs()).toBe(180)
+    for (let i = 0; i < 60; i++) player.feed(ms(100)) // six seconds queued ahead with no gap
+    expect(player.leadMs()).toBe(160)
+  })
+
+  it("an interruption starts the next sentence at the current cushion, without counting as a stall", () => {
+    const { ctx, player } = make()
+    ctx.currentTime = 2
+    player.feed(ms(100))
+    player.interrupt()
+    ctx.currentTime = 2.3
+    player.feed(ms(100))
+    expect(player.leadMs()).toBe(120)
   })
 })

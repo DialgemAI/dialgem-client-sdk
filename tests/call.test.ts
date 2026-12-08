@@ -344,7 +344,7 @@ describe("during the call", () => {
     expect(a.seen.agent_speaking).toEqual([{ speaking: true }])
     vi.advanceTimersByTime(400)
     expect(a.seen.agent_speaking).toEqual([{ speaking: true }])
-    vi.advanceTimersByTime(200)
+    vi.advanceTimersByTime(300)                             // 500 ms of speech, the 120 ms cushion, and the 50 ms margin
     expect(a.seen.agent_speaking).toEqual([{ speaking: true }, { speaking: false }])
   })
 
