@@ -66,9 +66,14 @@ export class PcmPlayer {
     const pcm = new Int16Array(data.slice(0, usable))
     const floats = new Float32Array(samples)
     for (let i = 0; i < samples; i++) floats[i] = (pcm[i] ?? 0) / 32768
+    this.feedFloats(floats)
+  }
 
-    const buffer = this.ctx.createBuffer(1, samples, SAMPLE_RATE)
-    buffer.copyToChannel(floats, 0)
+  /** The same, for audio that is already floats in [-1, 1] (what an Opus decoder produces). */
+  feedFloats(floats: Float32Array, sampleRate: number = SAMPLE_RATE): void {
+    if (floats.length < 1) return
+    const buffer = this.ctx.createBuffer(1, floats.length, sampleRate)
+    buffer.copyToChannel(floats as Float32Array<ArrayBuffer>, 0)
     const source = this.ctx.createBufferSource()
     source.buffer = buffer
     source.connect(this.ctx.destination)

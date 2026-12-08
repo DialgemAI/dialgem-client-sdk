@@ -176,3 +176,86 @@ export function fakePlatform(opts: { micError?: { name: string } | null; noPlayb
 
   return { platform, log, sockets, contexts, nodes, tracks, revoked, markToken: () => log.push("token") }
 }
+
+/**
+ * Stand-ins for the browser's Opus codecs. An "encoder" turns each chunk of audio it is given into one 3-byte packet
+ * (so a test can count packets and tell them from raw audio); a "decoder" turns each packet into 20 ms of a constant.
+ */
+export function fakeOpus(opts: { supported?: boolean } = {}) {
+  const encoders: FakeEncoder[] = []
+  const decoders: FakeDecoder[] = []
+  const inputs: { init: Record<string, unknown> }[] = []
+
+  class FakeAudioData {
+    numberOfFrames: number
+    numberOfChannels = 1
+    sampleRate = 16000
+    closed = false
+    constructor(readonly init: Record<string, unknown>) {
+      this.numberOfFrames = (init["numberOfFrames"] as number | undefined) ?? 320
+      inputs.push({ init })
+    }
+    copyTo(dest: Float32Array): void {
+      dest.fill(0.25)
+    }
+    close(): void {
+      this.closed = true
+    }
+  }
+  class FakeChunk {
+    constructor(readonly init: { type: string; timestamp: number; data: ArrayBuffer }) {}
+  }
+  class FakeEncoder {
+    state = "unconfigured"
+    configured: unknown = null
+    encoded: Record<string, unknown>[] = []
+    constructor(readonly handlers: { output: (c: { byteLength: number; copyTo(b: ArrayBuffer): void }) => void }) {
+      encoders.push(this)
+    }
+    static async isConfigSupported(): Promise<{ supported: boolean }> {
+      return { supported: opts.supported !== false }
+    }
+    configure(config: unknown): void {
+      this.configured = config
+      this.state = "configured"
+    }
+    encode(data: FakeAudioData): void {
+      this.encoded.push(data.init)
+      this.handlers.output({ byteLength: 3, copyTo: (b) => new Uint8Array(b).set([9, 8, 7]) })
+    }
+    close(): void {
+      this.state = "closed"
+    }
+  }
+  class FakeDecoder {
+    state = "unconfigured"
+    packets: ArrayBuffer[] = []
+    constructor(readonly handlers: { output: (d: FakeAudioData) => void }) {
+      decoders.push(this)
+    }
+    static async isConfigSupported(): Promise<{ supported: boolean }> {
+      return { supported: opts.supported !== false }
+    }
+    configure(): void {
+      this.state = "configured"
+    }
+    decode(chunk: FakeChunk): void {
+      this.packets.push(chunk.init.data)
+      this.handlers.output(new FakeAudioData({ numberOfFrames: 320 }))
+    }
+    close(): void {
+      this.state = "closed"
+    }
+  }
+  return {
+    platform: {
+      AudioEncoder: FakeEncoder,
+      AudioDecoder: FakeDecoder,
+      AudioData: FakeAudioData,
+      EncodedAudioChunk: FakeChunk,
+    } as unknown as import("../src/opus.js").OpusPlatform,
+    encoders,
+    decoders,
+    inputs,
+  }
+}

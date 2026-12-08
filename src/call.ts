@@ -1,9 +1,11 @@
 import { Emitter } from "./emitter.js"
+import { OpusDecoder, OpusEncoder, opusFromGlobals, opusSupported, type OpusPlatform } from "./opus.js"
 import { PcmPlayer } from "./player.js"
 import {
   CAPTURE_CHUNK_SAMPLES,
   DEFAULT_BASE_URL,
   INIT_FRAME,
+  INIT_FRAME_OPUS,
   SAMPLE_RATE,
   UrlError,
   buildCallUrl,
@@ -100,6 +102,8 @@ export interface Platform {
   createObjectURL(blob: Blob): string
   revokeObjectURL(url: string): void
   Blob: typeof Blob
+  /** The browser's Opus codecs (WebCodecs). Absent where there are none: the call then uses raw audio. */
+  opus?: OpusPlatform | undefined
 }
 
 const LEVEL_INTERVAL_MS = 100
@@ -116,6 +120,8 @@ function browser(): Partial<Platform> {
   if (audio) out.AudioContext = audio as Platform["AudioContext"]
   if (g["AudioWorkletNode"]) out.AudioWorkletNode = g["AudioWorkletNode"] as Platform["AudioWorkletNode"]
   if (g["Blob"]) out.Blob = g["Blob"] as Platform["Blob"]
+  const opus = opusFromGlobals()
+  if (opus) out.opus = opus
   if (nav?.mediaDevices?.getUserMedia) out.getUserMedia = (c) => nav.mediaDevices.getUserMedia(c)
   if (url?.createObjectURL) out.createObjectURL = (b) => url.createObjectURL(b)
   if (url?.revokeObjectURL) out.revokeObjectURL = (u) => url.revokeObjectURL(u)
@@ -147,6 +153,11 @@ export class DialgemCall extends Emitter<CallEvents> {
   private stream: MediaStream | null = null
   private ws: WebSocket | null = null
   private player: PcmPlayer | null = null
+  /** The Opus codecs, if this browser has them and works; asked for in the opening frame. */
+  private opusImpl: OpusPlatform | null = null
+  /** Set when the server agreed to Opus in `session_started`. */
+  private encoder: OpusEncoder | null = null
+  private decoder: OpusDecoder | null = null
   private source: MediaStreamAudioSourceNode | null = null
   private node: AudioWorkletNode | null = null
   private sink: GainNode | null = null
@@ -260,12 +271,16 @@ export class DialgemCall extends Emitter<CallEvents> {
       throw this.fail({ code: "connection_failed", message: error instanceof UrlError ? error.message : "Invalid call address." })
     }
 
+    // Asked for only when this browser can really do it; the server's answer decides whether it is used.
+    this.opusImpl = p.opus && (await opusSupported(p.opus)) ? p.opus : null
+    if (this.dead()) return this.cleanup()
+
     await new Promise<void>((resolve) => {
       const ws = new p.WebSocket(url)
       ws.binaryType = "arraybuffer"
       this.ws = ws
       ws.onopen = () => {
-        ws.send(INIT_FRAME)
+        ws.send(this.opusImpl ? INIT_FRAME_OPUS : INIT_FRAME)
         resolve()
       }
       ws.onmessage = (event) => this.onMessage(event.data)
@@ -310,7 +325,7 @@ export class DialgemCall extends Emitter<CallEvents> {
     const frame = parseServerFrame(data)
     switch (frame.type) {
       case "session_started":
-        this.onStarted(frame.sessionId)
+        this.onStarted(frame.sessionId, frame.audioCodec === "opus")
         break
       case "transcript":
         this.emit("transcript", { role: frame.role, text: frame.text, final: true })
@@ -320,6 +335,8 @@ export class DialgemCall extends Emitter<CallEvents> {
         break
       case "agent_interrupted":
         this.player?.interrupt()
+        // Packets still being decoded are the sentence that was just cut off.
+        this.decoder?.reset()
         this.setSpeaking(false)
         this.emit("interrupted", {})
         break
@@ -335,9 +352,10 @@ export class DialgemCall extends Emitter<CallEvents> {
     }
   }
 
-  private onStarted(sessionId: string): void {
+  private onStarted(sessionId: string, opus: boolean): void {
     if (this._state !== "connecting" || !this.ctx || !this.stream) return
     this._callId = sessionId || null
+    if (opus && this.opusImpl) this.startOpus(this.opusImpl)
     this.setState("active")
 
     const ctx = this.ctx
@@ -359,11 +377,36 @@ export class DialgemCall extends Emitter<CallEvents> {
     this.emit("started", { callId: this._callId ?? "" })
   }
 
+  /** The server agreed to Opus: from here both directions carry 20 ms packets instead of raw audio. */
+  private startOpus(opus: OpusPlatform): void {
+    // An encoder or decoder that fails mid-call is a hole in the audio, not the end of the call.
+    const onError = (): void => undefined
+    this.encoder = new OpusEncoder(
+      opus,
+      (packet) => {
+        const ws = this.ws
+        if (ws && ws.readyState === 1 && !this.ending) ws.send(packet)
+      },
+      onError,
+    )
+    this.decoder = new OpusDecoder(
+      opus,
+      (samples, rate) => {
+        if (this._state !== "active" || !this.player) return
+        this.player.feedFloats(samples, rate)
+        this.afterAudio()
+      },
+      onError,
+    )
+  }
+
   private onCaptured(frame: { pcm: ArrayBuffer; peak: number }): void {
     const ws = this.ws
     if (!ws || ws.readyState !== 1 || this.ending) return
     // Muted: silence of the same length, so the server's speech detection keeps its rhythm instead of seeing a gap.
-    ws.send(this._muted ? new ArrayBuffer(frame.pcm.byteLength) : frame.pcm)
+    const pcm = this._muted ? new ArrayBuffer(frame.pcm.byteLength) : frame.pcm
+    if (this.encoder) this.encoder.encode(pcm)
+    else ws.send(pcm)
     const now = Date.now()
     if (!this._muted && now - this.lastLevelAt >= LEVEL_INTERVAL_MS) {
       this.lastLevelAt = now
@@ -373,7 +416,17 @@ export class DialgemCall extends Emitter<CallEvents> {
 
   private onAudio(data: ArrayBuffer): void {
     if (this._state !== "active" || !this.player) return
+    if (this.decoder) {
+      this.decoder.decode(data)
+      return
+    }
     this.player.feed(data)
+    this.afterAudio()
+  }
+
+  /** Audio was just queued: the agent is speaking until it has played out. */
+  private afterAudio(): void {
+    if (!this.player) return
     this.setSpeaking(true)
     // Speaking until the queued audio has played out, not for a fixed time after the last frame.
     if (this.speakingTimer) clearTimeout(this.speakingTimer)
@@ -451,6 +504,9 @@ export class DialgemCall extends Emitter<CallEvents> {
       this.emit("agent_speaking", { speaking: false })
     }
     this.player?.interrupt()
+    this.encoder?.close()
+    this.decoder?.close()
+    this.encoder = this.decoder = null
     if (this.node) {
       this.node.port.onmessage = null
       try {

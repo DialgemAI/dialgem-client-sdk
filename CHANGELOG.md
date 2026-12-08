@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+Calls use about a tenth of the bandwidth. No API change.
+
+- **Opus audio.** The agent's voice and the microphone now travel as Opus (about 24 kbps each way) instead of raw audio (256 kbps each way), using the browser's own WebCodecs, so the SDK still has no dependencies. On a slow or congested connection that is the difference between a clear call and a stuttering one.
+- **Negotiated, with a safe fallback.** The page asks for Opus only if the browser can really encode and decode it, and the server says whether it agreed. An older server, an older browser, or a server that has Opus switched off gets the raw audio the SDK has always used, with nothing for you to do.
+- Needs a Dialgem server that supports it to take effect; against one that does not, calls behave exactly as in 1.0.2.
+
 ## 1.0.2
 
 - **The agent's voice holds up on slow or unsteady connections.** Playback now keeps a small adaptive jitter buffer. Speech starts about 120 ms behind the first audio instead of 20 ms, which gives later audio that long to arrive late without a hole in the voice. If the audio does run dry in the middle of speech, the cushion widens (up to 600 ms) and then shrinks again after a few seconds of smooth playback. No API change.

@@ -44,7 +44,10 @@ describe("buildCallUrl", () => {
 
 describe("parseServerFrame", () => {
   it.each([
-    [{ type: "session_started", session_id: "c1", opt_out_call_recording: false }, { type: "session_started", sessionId: "c1" }],
+    [{ type: "session_started", session_id: "c1", opt_out_call_recording: false }, { type: "session_started", sessionId: "c1", audioCodec: "pcm16" }],
+    [{ type: "session_started", session_id: "c1", audio_codec: "opus" }, { type: "session_started", sessionId: "c1", audioCodec: "opus" }],
+    [{ type: "session_started", session_id: "c1", audio_codec: "pcm16" }, { type: "session_started", sessionId: "c1", audioCodec: "pcm16" }],
+    [{ type: "session_started", session_id: "c1", audio_codec: "mystery" }, { type: "session_started", sessionId: "c1", audioCodec: "pcm16" }],
     [{ type: "transcript", role: "agent", text: "Hello" }, { type: "transcript", role: "agent", text: "Hello" }],
     [{ type: "transcript", role: "user", text: "Hi" }, { type: "transcript", role: "user", text: "Hi" }],
     [{ type: "transcript_partial", role: "user", text: "Hi th" }, { type: "transcript_partial", text: "Hi th" }],

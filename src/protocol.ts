@@ -5,6 +5,9 @@
  * 16-bit little-endian PCM, and the text frame `hangup` to end it.
  * Server to client: JSON text frames (events) and binary frames of 16 kHz mono signed 16-bit PCM
  * (the agent's voice), each sentence beginning with a 44-byte RIFF header.
+ *
+ * Opus: when the opening frame asks for it (`audio_codec: "opus"`) and `session_started` answers `audio_codec:
+ * "opus"`, every binary frame in both directions is instead one 20 ms Opus packet (see opus.ts).
  */
 
 /** The only address the SDK talks to unless a self-hosted deployment says otherwise. */
@@ -53,8 +56,11 @@ export function buildCallUrl(baseURL: string, accessToken: string): string {
 /** The first frame. The server decides the agent and its configuration from the token and ignores this body. */
 export const INIT_FRAME = JSON.stringify({ agent_config: {} })
 
+/** The first frame when this browser can do Opus: the same, plus a request for it. The server's answer is in `session_started`. */
+export const INIT_FRAME_OPUS = JSON.stringify({ agent_config: {}, audio_codec: "opus" })
+
 export type ServerFrame =
-  | { type: "session_started"; sessionId: string }
+  | { type: "session_started"; sessionId: string; audioCodec: "opus" | "pcm16" }
   | { type: "transcript"; role: "user" | "agent"; text: string }
   | { type: "transcript_partial"; text: string }
   | { type: "agent_interrupted" }
@@ -77,7 +83,12 @@ export function parseServerFrame(text: string): ServerFrame {
   }
   switch (m["type"]) {
     case "session_started":
-      return { type: "session_started", sessionId: typeof m["session_id"] === "string" ? m["session_id"] : "" }
+      return {
+        type: "session_started",
+        sessionId: typeof m["session_id"] === "string" ? m["session_id"] : "",
+        // An older server says nothing, and means raw audio.
+        audioCodec: m["audio_codec"] === "opus" ? "opus" : "pcm16",
+      }
     case "transcript":
       if ((m["role"] === "user" || m["role"] === "agent") && typeof m["text"] === "string") {
         return { type: "transcript", role: m["role"], text: m["text"] }
